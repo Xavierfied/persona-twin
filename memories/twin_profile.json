@@ -1,0 +1,28 @@
+{
+  "identity": {
+    "name": "Momin",
+    "age": "20",
+    "location": "LHR-PAK"
+  },
+  "work": {
+    "role": "AI/ML Engineer",
+    "company": "Google",
+    "skills": [
+      "Computer Vision",
+      "ML pipelines",
+      "Python, Github, YOLO, mediapipe",
+      "Python, Github, YOLO, mediapipe, claude-code",
+      "Python, Github, YOLO, mediapipe, claude-code, RetinaFace, DeepFace, DeepLearning, CSS, HTML, REACT Native, FastAPI"
+    ],
+    "stack": []
+  },
+  "personal": {
+    "interests": [],
+    "pets": {},
+    "goals": []
+  },
+  "context": {
+    "current_projects": [],
+    "notes": ""
+  }
+}
