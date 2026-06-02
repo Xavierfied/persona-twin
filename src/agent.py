@@ -1,4 +1,3 @@
-import math
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -8,14 +7,13 @@ from dotenv import load_dotenv
 from langchain_core.tools     import tool
 from langchain_groq           import ChatGroq
 from langchain_core.prompts   import PromptTemplate
-from langchain_core.messages  import HumanMessage, AIMessage
+from langchain_core.messages  import HumanMessage, AIMessage, SystemMessage
 from langchain_classic.agents import AgentExecutor, create_react_agent
-# from langchain_classic.memory import ConversationBufferMemory # Deprecated for this version
 
 """_Project Imports__________________________________________________________________________
 """
-from twin import load_twin, set_field, twin_as_text
-from utils.vector_memory import add_to_memory, retrieve_relevant
+from twin import set_field, twin_as_text
+from utils.vector_memory import add_to_memory, retrieve_relevant, clear_vector_memory
 
 load_dotenv()
 
@@ -24,12 +22,12 @@ load_dotenv()
 """
 BASE_DIR = Path(__file__).resolve().parent.parent
 with (BASE_DIR / "memories" / "personainfo.txt").open("r", encoding="utf-8") as f:
-    PERSONA = f.read()
+    PERSONA = f.read().strip()
 
 """_Loading LLM____________________________________________________________________________
 """
 llm = ChatGroq(
-    model = "meta-llama/llama-4-scout-17b-16e-instruct",
+    model="llama-3.3-70b-versatile",
     temperature=0.7,
     streaming=False,
 )
@@ -86,7 +84,7 @@ def search_memory(query: str) -> str:
     results = retrieve_relevant(query, k=3)
 
     if not results:
-        return "Np relevant past context found"
+        return "No relevant past context found"
     return "\n".join(f"-{r}" for r in results)
 
 
@@ -116,9 +114,11 @@ STRICT FORMAT RULES — follow exactly:
 - "Action Input:" must contain ONLY the raw value. No parameter names, no equals signs.
   CORRECT:   Action Input: hello
   INCORRECT: Action Input: query="hello"
+- If the [User Twin Profile] above already contains the answer, go DIRECTLY to Final Answer — do NOT call get_twin_field or get_all_twin_data.
 - If the user's message is a follow-up (e.g. "in bullet points", "summarize that"), check
   "Previous conversation" first before calling any tool.
 - Only call search_memory when the user references something that is NOT in "Previous conversation".
+- Never output a tool name or raw JSON as your Final Answer. The Final Answer must be plain natural language.
 
 Use the following format:
 Question: the input question you must answer
@@ -152,62 +152,103 @@ def _format_history(history: list) -> str:
 """
 agent = create_react_agent(llm, TOOLS, prompt)
 
-# AgentExecutor is the loop that:
-#   1. Runs the agent
-#   2. If tool_call → executes tool → feeds result back → runs agent again
-#   3. If no tool_call → returns final answer
-# verbose=True prints the reasoning steps in terminal (useful for learning)
-
+# AgentExecutor is the loop that runs the agent, executes any tool call, feeds the
+# result back, and repeats until a Final Answer (or a limit) is reached.
+#   max_iterations    — hard cap on Thought/Action cycles (prevents infinite loops)
+#   max_execution_time— wall-clock cap in seconds (prevents hangs)
+#   handle_parsing_errors — feed malformed output back to the model instead of crashing
 agent_executor = AgentExecutor(
     agent=agent,
     tools=TOOLS,
     verbose=True,
     handle_parsing_errors=True,
-    max_iterations=5
+    max_iterations=3,
+    max_execution_time=30,
 )
+
+
+"""_Fallback helpers________________________________________________________________________
+"""
+# Phrases AgentExecutor emits when it gives up (hit max_iterations / time limit).
+_STOP_MARKERS = ("Agent stopped", "stopped due to")
+
+
+def _direct_answer(user_message: str) -> str:
+    """
+    No-tool fallback. Used when the agent loop raises, times out, or leaks raw
+    tool-call output. Answers in-character using the persona + twin profile only.
+    """
+    messages = [
+        SystemMessage(content=PERSONA + twin_as_text()),
+        HumanMessage(content=user_message),
+    ]
+    resp = llm.invoke(messages)
+    return resp.content if isinstance(resp.content, str) else str(resp.content)
+
+
+def _looks_broken(reply: str) -> bool:
+    """True if the agent output is empty, a stop sentinel, or leaked JSON/tool output."""
+    if not reply or not reply.strip():
+        return True
+    stripped = reply.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return True
+    return any(marker in reply for marker in _STOP_MARKERS)
 
 
 """________________________________________________________________________________________
 """
-def chat(user_message: str)-> str:
-    """Single Entry point called by app.py or CLI"""
-    
+def chat(user_message: str) -> str:
+    """Single entry point called by app.py or the CLI."""
+
     global chat_history
     normalized_message = user_message.strip().lower()
-    if normalized_message in {"hi", "hello", "hey", "yo", "hullo"}:
-        reply = "Hello. How can I help you?"
+    _greetings = {"hi", "hello", "hey", "yo", "hullo", "hiya", "howdy"}
+    words = normalized_message.split()
+    first_word = words[0] if words else ""
+    if first_word in _greetings and len(words) <= 5:
+        reply = "Hello! How can I help you?"
         chat_history.append(HumanMessage(content=user_message))
         chat_history.append(AIMessage(content=reply))
         add_to_memory(f"User: {user_message}")
         add_to_memory(f"Assistant: {reply}")
         return reply
 
-    # Making twin context
+    # Build twin context for the prompt.
     twin_context = twin_as_text()
 
-    # Retrive Semantically relevant past msgs and adds to input
+    # Retrieve semantically relevant past messages and append to the input.
     relevant = retrieve_relevant(user_message, k=3)
     enriched_input = user_message
-
     if relevant:
         context_block = "\n".join(f"- {r}" for r in relevant)
         enriched_input += f"\n\n[relevant past context]\n{context_block}"
 
-    result = agent_executor.invoke({
-        "input":        enriched_input,
-        "twin_context": twin_context,
-        "chat_history": _format_history(chat_history),
-    })
+    # Run the agent; on any failure, timeout, or leaked output, fall back to a
+    # plain no-tool LLM answer so the user never sees raw JSON or a stack trace.
+    try:
+        result = agent_executor.invoke({
+            "input":        enriched_input,
+            "twin_context": twin_context,
+            "chat_history": _format_history(chat_history),
+        })
+        reply = result.get("output", "")
+        if not isinstance(reply, str):
+            reply = str(reply)
+        if _looks_broken(reply):
+            reply = _direct_answer(user_message)
+    except Exception:
+        reply = _direct_answer(user_message)
 
-    # update history with Message objects
+    # Update history with Message objects.
     chat_history.append(HumanMessage(content=user_message))
-    chat_history.append(AIMessage(content=result["output"]))
+    chat_history.append(AIMessage(content=reply))
 
-    # store into FAISS for long-term recall
+    # Store into FAISS for long-term recall.
     add_to_memory(f"User: {user_message}")
-    add_to_memory(f"Assistant: {result['output']}")
-    
-    return result["output"]
+    add_to_memory(f"Assistant: {reply}")
+
+    return reply
 
 
 
@@ -216,4 +257,11 @@ if __name__ == "__main__":
         msg = input("You: ").strip()
         if msg == "quit":
             break
+        if msg == "clear":
+            chat_history.clear()
+            clear_vector_memory()
+            print("Memory cleared (chat history + vector store).")
+            continue
+        if not msg:
+            continue
         print(f"\nAgent: {chat(msg)}\n")

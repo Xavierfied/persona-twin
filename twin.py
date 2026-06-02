@@ -4,7 +4,7 @@ from pathlib import Path
 TWIN_FILE = Path(__file__).resolve().parent / "memories" / "twin_profile.json"
 
 DEFAULT_PROFILE = {
-    "Identity": {
+    "identity": {
         "name"     : "",
         "age"      : "",
         "location" : ""
@@ -14,13 +14,13 @@ DEFAULT_PROFILE = {
         "role"   : "",
         "company": "",
         "skills" : [],
-        "stacks" : []
-    }, 
+        "stack"  : []
+    },
 
     "personal": {
-        "intrests": [],
-        "pets"    : {},
-        "goals"   : []
+        "interests": [],
+        "pets"     : {},
+        "goals"    : []
     },
 
     "context": {
@@ -67,7 +67,7 @@ def get_field(dotted_key: str) -> str:
     try:
         for k in keys:
             value = value[k]
-        return str(value) if value else f"'{dotted_key} is not set yet."
+        return str(value) if value else f"'{dotted_key}' is not set yet."
     except KeyError:
         return f"Field '{dotted_key}' does not exist in the twin profile."
     

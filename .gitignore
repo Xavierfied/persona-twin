@@ -3,3 +3,8 @@
 .env
 __pycache__/
 testing.py
+*.json
+*.index
+history/vector_texts.json
+.streamlit/
+fixes.md

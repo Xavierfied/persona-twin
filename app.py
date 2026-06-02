@@ -1,6 +1,7 @@
 import streamlit as st
-from src.agent import chat, chat_history
+from src.agent import chat
 from twin import load_twin, save_twin
+from utils.preferences import save_preference
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -140,6 +141,22 @@ html, body, [class*="css"] {
     border-bottom: 1px solid #222228;
 }
 
+/* ── Edit / action buttons (main panel) ── */
+[data-testid="stChatMessage"] .stButton button {
+    background: transparent;
+    color: #6b6b78;
+    border: 1px solid #2a2a32;
+    border-radius: 6px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.7rem;
+    padding: 0.15rem 0.7rem;
+    transition: all 0.2s;
+}
+[data-testid="stChatMessage"] .stButton button:hover {
+    color: #a78bfa;
+    border-color: #a78bfa;
+}
+
 /* ── Success toast ── */
 .stSuccess {
     background-color: #0f2318 !important;
@@ -157,6 +174,10 @@ html, body, [class*="css"] {
 # We store the display messages here (separate from agent's internal LangChain history).
 if "messages" not in st.session_state:
     st.session_state.messages = []  # {"role": "user"/"assistant", "content": "..."}
+if "editing" not in st.session_state:
+    st.session_state.editing = None  # index of the assistant message being edited
+if "started" not in st.session_state:
+    st.session_state.started = False  # has the user sent at least one message
 
 
 # ── Sidebar — Twin Profile Editor ──────────────────────────────────────────────
@@ -283,24 +304,61 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Render all past messages in this session
-for msg in st.session_state.messages:
+# Render all past messages in this session.
+# Assistant messages get an inline ✏ edit button. Editing one opens a text_area
+# pre-filled with the reply, plus Save / Cancel. Saving logs the correction via
+# save_preference() and updates the message in place.
+for i, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
 
-# Chat input at the bottom
+        # ── Edit mode for this specific assistant message ──
+        if msg["role"] == "assistant" and st.session_state.editing == i:
+            edited = st.text_area(
+                "Edit response",
+                value=msg["content"],
+                key=f"edit_area_{i}",
+                height=140,
+            )
+            col_save, col_cancel, _ = st.columns([1, 1, 6])
+            with col_save:
+                if st.button("Save", key=f"save_{i}"):
+                    # The question is the most recent user message before this reply.
+                    question = ""
+                    for j in range(i - 1, -1, -1):
+                        if st.session_state.messages[j]["role"] == "user":
+                            question = st.session_state.messages[j]["content"]
+                            break
+                    save_preference(question, msg["content"], edited)
+                    st.session_state.messages[i]["content"] = edited
+                    st.session_state.editing = None
+                    st.rerun()
+            with col_cancel:
+                if st.button("Cancel", key=f"cancel_{i}"):
+                    st.session_state.editing = None
+                    st.rerun()
+
+        # ── Normal display mode ──
+        else:
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                if st.button("✏ edit", key=f"edit_btn_{i}"):
+                    st.session_state.editing = i
+                    st.rerun()
+
+# Empty-state hint before the first message.
+if not st.session_state.started and not st.session_state.messages:
+    st.markdown(
+        "<div class='chat-subheader'>Start a conversation below — "
+        "your twin remembers everything.</div>",
+        unsafe_allow_html=True,
+    )
+
+# Chat input at the bottom.
 if user_input := st.chat_input("Talk to your twin..."):
-
-    # Show user message immediately
+    st.session_state.started = True
     st.session_state.messages.append({"role": "user", "content": user_input})
-    with st.chat_message("user"):
-        st.markdown(user_input)
-
-    # Call agent and stream the reply
-    with st.chat_message("assistant"):
-        with st.spinner(""):
-            reply = chat(user_input)   # ← calls agent.py's chat()
-        st.markdown(reply)
-
-    # Store reply in display history
+    with st.spinner("Thinking..."):
+        reply = chat(user_input)   # ← calls agent.py's chat()
     st.session_state.messages.append({"role": "assistant", "content": reply})
+    # Rerun so the new turn renders through the loop above (with its edit button).
+    st.rerun()
