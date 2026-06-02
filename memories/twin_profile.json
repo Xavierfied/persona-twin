@@ -5,19 +5,32 @@
     "location": "LHR-PAK"
   },
   "work": {
-    "role": "AI/ML Engineer",
-    "company": "Google",
+    "role": "Senior Ai Solutions Engineer",
+    "company": "Meta",
     "skills": [
       "Computer Vision",
       "ML pipelines",
-      "Python, Github, YOLO, mediapipe",
-      "Python, Github, YOLO, mediapipe, claude-code",
-      "Python, Github, YOLO, mediapipe, claude-code, RetinaFace, DeepFace, DeepLearning, CSS, HTML, REACT Native, FastAPI"
+      "Python",
+      "Github",
+      "YOLO",
+      "mediapipe",
+      "claude-code",
+      "RetinaFace",
+      "DeepFace",
+      "DeepLearning",
+      "CSS",
+      "HTML",
+      "REACT Native",
+      "FastAPI"
     ],
     "stack": []
   },
   "personal": {
-    "interests": [],
+    "interests": [
+      "Jogging",
+      "Gym",
+      "Cruising on Bike"
+    ],
     "pets": {},
     "goals": []
   },
