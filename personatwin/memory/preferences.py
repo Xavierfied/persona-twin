@@ -2,19 +2,16 @@
 User feedback / preference store.
 
 When the user edits one of the twin's replies in the UI, we (1) log the
-correction to history/preferences.json and (2) teach the corrected answer to
-long-term vector memory so future recall prefers the user's wording.
-
-No new dependencies — stdlib + the existing vector_memory helper.
+correction to data/history/preferences.json and (2) teach the corrected answer
+to long-term vector memory so future recall prefers the user's wording.
 """
 import json
 from datetime import datetime
-from pathlib import Path
 
-from utils.vector_memory import add_to_memory
+from personatwin import config
+from personatwin.memory.vector import add_to_memory
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-PREF_FILE = BASE_DIR / "history" / "preferences.json"
+PREF_FILE = config.PREF_FILE
 
 
 def _load() -> list:

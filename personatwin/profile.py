@@ -1,7 +1,14 @@
-import json
-from pathlib import Path
+"""
+Twin profile store — the structured facts about the user.
 
-TWIN_FILE = Path(__file__).resolve().parent / "memories" / "twin_profile.json"
+Load/save a nested JSON profile, read/write individual fields by dotted key
+("work.company"), and render the whole thing as a text block for the prompt.
+"""
+import json
+
+from personatwin import config
+
+TWIN_FILE = config.TWIN_FILE
 
 DEFAULT_PROFILE = {
     "identity": {
@@ -30,14 +37,10 @@ DEFAULT_PROFILE = {
 }
 
 
-"""_____________________________________________________________________________________________
-"""
-
-
 def load_twin() -> dict:
     if TWIN_FILE.exists():
         try:
-            with open(TWIN_FILE, "r") as f:
+            with open(TWIN_FILE, "r", encoding="utf-8") as f:
                 content = f.read().strip()
                 if not content:
                     raise ValueError("Empty File")
@@ -46,14 +49,14 @@ def load_twin() -> dict:
             # File exists but is empty/corrupted -> reset to default
             save_twin(DEFAULT_PROFILE)
             return DEFAULT_PROFILE
-        
+
     save_twin(DEFAULT_PROFILE)
     return DEFAULT_PROFILE
 
 
 def save_twin(profile: dict):
     TWIN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(TWIN_FILE, "w") as f:
+    with open(TWIN_FILE, "w", encoding="utf-8") as f:
         json.dump(profile, f, indent=2)
 
 
@@ -70,7 +73,7 @@ def get_field(dotted_key: str) -> str:
         return str(value) if value else f"'{dotted_key}' is not set yet."
     except KeyError:
         return f"Field '{dotted_key}' does not exist in the twin profile."
-    
+
 
 def set_field(dotted_key: str, new_value: str) -> str:
     """

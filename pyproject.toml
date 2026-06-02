@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personatwin"
+version = "0.1.0"
+description = "A digital-twin persona agent with FAISS vector memory and a Neo4j knowledge graph."
+readme = "README.md"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["personatwin", "personatwin.memory"]

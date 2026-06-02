@@ -1,100 +1,45 @@
-from datetime import datetime
-from pathlib import Path
-from dotenv import load_dotenv
-
-"""_Langchain imports________________________________________________________________________
 """
-from langchain_core.tools     import tool
+The PersonaTwin ReAct agent: prompt, executors, and the chat() entry point.
+
+Three executors are built up front — one per memory mode — so switching backend
+at call time (chat(..., mode=...)) is a dict lookup, not a rebuild.
+"""
 from langchain_groq           import ChatGroq
 from langchain_core.prompts   import PromptTemplate
 from langchain_core.messages  import HumanMessage, AIMessage, SystemMessage
 from langchain_classic.agents import AgentExecutor, create_react_agent
 
-"""_Project Imports__________________________________________________________________________
+from personatwin import config
+from personatwin.profile import twin_as_text
+from personatwin.memory.vector import add_to_memory, retrieve_relevant, clear_vector_memory
+from personatwin.tools import TOOLS, TOOLS_FAISS, TOOLS_GRAPH
+
+"""_Knowledge graph init____________________________________________________________________
+Boot-time: build the graph if it's empty, skip if already populated.
+Wrapped in try/except so a dead Neo4j instance doesn't prevent the agent from starting —
+it just means query_knowledge_graph will return an unavailability message at runtime.
 """
-from twin import set_field, twin_as_text
-from utils.vector_memory import add_to_memory, retrieve_relevant, clear_vector_memory
-
-load_dotenv()
-
+try:
+    from personatwin.memory.graph import build_graph, graph_is_populated
+    if not graph_is_populated():
+        print("  [graph] building knowledge graph...")
+        build_graph()
+    else:
+        print("  [graph] knowledge graph already populated.")
+except Exception as _graph_err:
+    print(f"  [graph] Neo4j unavailable at startup ({_graph_err}); skipping graph init.")
 
 """_Persona________________________________________________________________________________
 """
-BASE_DIR = Path(__file__).resolve().parent.parent
-with (BASE_DIR / "memories" / "personainfo.txt").open("r", encoding="utf-8") as f:
-    PERSONA = f.read().strip()
+PERSONA = config.PERSONA_FILE.read_text(encoding="utf-8").strip()
 
 """_Loading LLM____________________________________________________________________________
 """
 llm = ChatGroq(
-    model="llama-3.3-70b-versatile",
-    temperature=0.7,
+    model=config.LLM_MODEL,
+    temperature=config.LLM_TEMPERATURE_CHAT,
     streaming=False,
 )
-
-"""_Tools__________________________________________________________________________________
-"""
-@tool
-def get_current_time() -> str:
-    """Get the current date and time. Use when the user asks what time or date it is"""
-    return datetime.now().strftime("Date: %A, %B %d %Y | Time: %I:%M %p")
-
-
-@tool
-def get_twin_field(dotted_key: str) -> str:
-    """
-    Look up a specific field from the user's twin profile.
-    Use when the user asks what you know about them.
-    Examples of valid keys: 'identity.name', 'work.company', 'personal.pets'
-    """
-    from twin import get_field
-    return get_field(dotted_key)
-
-
-@tool
-def update_twin_field(update: str) -> str:
-    """
-    Update a field in the user's twin profile when they share new info about themselves.
-    Use when the user mentions their name, job, company, skills, interests, pets, or goals.
-    Format: dotted.key=value  (single string, equals sign separates key and value)
-    Examples:
-        identity.name=Momin
-        work.company=Webevis
-        work.skills=Computer Vision
-    """
-    if "=" not in update:
-        return "Invalid format. Use: dotted.key=value"
-    dotted_key, value = update.split("=", 1)
-    return set_field(dotted_key.strip().strip("'\""), value.strip().strip("'\""))
-
-@tool
-def get_all_twin_data() -> str:
-    """
-    Return the user's complete profile — all fields at once.
-    Use when the user asks for all their details, everything you know about them, or a full summary.
-    """
-    return twin_as_text()
-
-@tool
-def search_memory(query: str) -> str:
-    """
-    Search Past conversation history for context relevant to the current question.
-    Use when the user refrences something from earlier that isn't in the recent chat
-    """
-    results = retrieve_relevant(query, k=3)
-
-    if not results:
-        return "No relevant past context found"
-    return "\n".join(f"-{r}" for r in results)
-
-
-TOOLS = [
-    get_current_time,
-    get_all_twin_data,
-    get_twin_field,
-    update_twin_field,
-    search_memory
-]
 
 """_Chat History__________________________________________________________________________
 """
@@ -114,11 +59,19 @@ STRICT FORMAT RULES — follow exactly:
 - "Action Input:" must contain ONLY the raw value. No parameter names, no equals signs.
   CORRECT:   Action Input: hello
   INCORRECT: Action Input: query="hello"
-- If the [User Twin Profile] above already contains the answer, go DIRECTLY to Final Answer — do NOT call get_twin_field or get_all_twin_data.
-- If the user's message is a follow-up (e.g. "in bullet points", "summarize that"), check
-  "Previous conversation" first before calling any tool.
-- Only call search_memory when the user references something that is NOT in "Previous conversation".
 - Never output a tool name or raw JSON as your Final Answer. The Final Answer must be plain natural language.
+- Never call the same tool twice in one chain. If you already have the tool's output, use it.
+
+ROUTING RULES — use exactly one tool, the right one, on the first try:
+1. Questions about PROJECTS, SKILLS, WORK HISTORY, EDUCATION, TOOLS USED, COMPANIES, RELATIONSHIPS:
+   → call query_knowledge_graph DIRECTLY. Do NOT call get_all_twin_data or search_memory first.
+2. Questions about NAME, AGE, LOCATION, ROLE, COMPANY, PERSONAL INTERESTS:
+   → check [User Twin Profile] first. If the answer is there, go to Final Answer without any tool.
+3. Follow-up reformatting ("in bullet points", "summarize that", "shorter"):
+   → use "Previous conversation" only. Do NOT call any tool.
+4. Questions about past conversations the user references specifically:
+   → call search_memory ONLY if the answer is NOT in "Previous conversation".
+5. Never call get_all_twin_data when looking for project lists — the profile does not store projects.
 
 Use the following format:
 Question: the input question you must answer
@@ -140,6 +93,7 @@ Thought:{agent_scratchpad}"""
 
 prompt = PromptTemplate.from_template(_REACT_TEMPLATE).partial(persona=PERSONA)
 
+
 def _format_history(history: list) -> str:
     if not history:
         return "None"
@@ -148,24 +102,20 @@ def _format_history(history: list) -> str:
         for m in history
     )
 
-"""_Agent__________________________________________________________________________________
+"""_Agents / Executors______________________________________________________________________
+One executor per memory mode. AgentExecutor is the loop that runs the agent, executes any
+tool call, feeds the result back, and repeats until a Final Answer (or a limit) is reached.
+  max_iterations    — hard cap on Thought/Action cycles (prevents infinite loops)
+  max_execution_time— wall-clock cap in seconds (prevents hangs)
+  handle_parsing_errors — feed malformed output back to the model instead of crashing
 """
-agent = create_react_agent(llm, TOOLS, prompt)
+_EXEC_KWARGS = dict(verbose=True, handle_parsing_errors=True, max_iterations=3, max_execution_time=30)
 
-# AgentExecutor is the loop that runs the agent, executes any tool call, feeds the
-# result back, and repeats until a Final Answer (or a limit) is reached.
-#   max_iterations    — hard cap on Thought/Action cycles (prevents infinite loops)
-#   max_execution_time— wall-clock cap in seconds (prevents hangs)
-#   handle_parsing_errors — feed malformed output back to the model instead of crashing
-agent_executor = AgentExecutor(
-    agent=agent,
-    tools=TOOLS,
-    verbose=True,
-    handle_parsing_errors=True,
-    max_iterations=3,
-    max_execution_time=30,
-)
+agent_executor = AgentExecutor(agent=create_react_agent(llm, TOOLS,       prompt), tools=TOOLS,       **_EXEC_KWARGS)
+_exec_faiss    = AgentExecutor(agent=create_react_agent(llm, TOOLS_FAISS, prompt), tools=TOOLS_FAISS, **_EXEC_KWARGS)
+_exec_graph    = AgentExecutor(agent=create_react_agent(llm, TOOLS_GRAPH, prompt), tools=TOOLS_GRAPH, **_EXEC_KWARGS)
 
+_EXECUTORS = {"all": agent_executor, "faiss": _exec_faiss, "graph": _exec_graph}
 
 """_Fallback helpers________________________________________________________________________
 """
@@ -196,10 +146,10 @@ def _looks_broken(reply: str) -> bool:
     return any(marker in reply for marker in _STOP_MARKERS)
 
 
-"""________________________________________________________________________________________
+"""_Entry points____________________________________________________________________________
 """
-def chat(user_message: str) -> str:
-    """Single entry point called by app.py or the CLI."""
+def chat(user_message: str, mode: str = config.DEFAULT_MODE) -> str:
+    """Single entry point called by app.py or main.py. mode: 'all' | 'faiss' | 'graph'."""
 
     global chat_history
     normalized_message = user_message.strip().lower()
@@ -227,7 +177,7 @@ def chat(user_message: str) -> str:
     # Run the agent; on any failure, timeout, or leaked output, fall back to a
     # plain no-tool LLM answer so the user never sees raw JSON or a stack trace.
     try:
-        result = agent_executor.invoke({
+        result = _EXECUTORS.get(mode, agent_executor).invoke({
             "input":        enriched_input,
             "twin_context": twin_context,
             "chat_history": _format_history(chat_history),
@@ -251,10 +201,15 @@ def chat(user_message: str) -> str:
     return reply
 
 
-
-if __name__ == "__main__":
+def repl(mode: str = config.DEFAULT_MODE) -> None:
+    """Interactive terminal chat loop. 'quit' exits; 'clear' wipes chat + vector memory."""
+    print(f"PersonaTwin REPL — mode='{mode}'. Type 'quit' to exit, 'clear' to reset memory.\n")
     while True:
-        msg = input("You: ").strip()
+        try:
+            msg = input("You: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
         if msg == "quit":
             break
         if msg == "clear":
@@ -264,4 +219,4 @@ if __name__ == "__main__":
             continue
         if not msg:
             continue
-        print(f"\nAgent: {chat(msg)}\n")
+        print(f"\nAgent: {chat(msg, mode=mode)}\n")

@@ -1,25 +1,33 @@
+"""
+FAISS vector memory — long-term semantic recall of past messages.
+
+Messages are embedded with a small sentence-transformer, L2-normalized, and
+stored in a cosine-similarity (inner-product) FAISS index. Paths come from
+personatwin.config.
+"""
 import os
-from pathlib import Path
+
+# These must be set BEFORE sentence_transformers / huggingface_hub import,
+# otherwise the progress bars and verbose logging still appear.
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
+import json
+
 import faiss
 import numpy as np
-import json
 from sentence_transformers import SentenceTransformer
 
-# Small, fast model - 684 DIM vector
-EMBED_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
-DIMENSIONS  = 384
+from personatwin import config
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-MEMORIES_DIR = BASE_DIR / "memories"
-HISTORY_DIR = BASE_DIR / "history"
-INDEX_FILE = MEMORIES_DIR / "vector_memory.index"
-TEXTS_FILE = HISTORY_DIR / "vector_texts.json"
+# Small, fast model — 384-dim vectors.
+EMBED_MODEL = SentenceTransformer(config.EMBED_MODEL_NAME)
+DIMENSIONS  = config.EMBED_DIMENSIONS
 
-MEMORIES_DIR.mkdir(parents=True, exist_ok=True)
-HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+MEMORIES_DIR = config.MEMORIES_DIR
+HISTORY_DIR  = config.HISTORY_DIR
+INDEX_FILE   = config.INDEX_FILE
+TEXTS_FILE   = config.TEXTS_FILE
 
 # ------------------------
 

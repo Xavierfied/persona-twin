@@ -1,7 +1,7 @@
 import streamlit as st
-from src.agent import chat
-from twin import load_twin, save_twin
-from utils.preferences import save_preference
+from personatwin.agent import chat
+from personatwin.profile import load_twin, save_twin
+from personatwin.memory.preferences import save_preference
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -173,11 +173,13 @@ html, body, [class*="css"] {
 # st.session_state persists across Streamlit reruns within the same browser session.
 # We store the display messages here (separate from agent's internal LangChain history).
 if "messages" not in st.session_state:
-    st.session_state.messages = []  # {"role": "user"/"assistant", "content": "..."}
+    st.session_state.messages = []
 if "editing" not in st.session_state:
-    st.session_state.editing = None  # index of the assistant message being edited
+    st.session_state.editing = None
 if "started" not in st.session_state:
-    st.session_state.started = False  # has the user sent at least one message
+    st.session_state.started = False
+if "memory_mode" not in st.session_state:
+    st.session_state.memory_mode = "all"
 
 
 # ── Sidebar — Twin Profile Editor ──────────────────────────────────────────────
@@ -185,10 +187,29 @@ with st.sidebar:
     st.markdown("### 🧠 Twin Profile")
     st.markdown("<div class='chat-subheader'>Your digital identity — editable here or via chat</div>",
                 unsafe_allow_html=True)
+
+    # ── Memory mode switcher ───────────────────────────────────────────────────
+    st.markdown("<div class='section-label'>Memory Backend</div>", unsafe_allow_html=True)
+    _MODE_LABELS = ["FAISS + Graph", "Graph only", "FAISS only"]
+    _MODE_VALUES = ["all", "graph", "faiss"]
+    selected_label = st.radio(
+        "mode",
+        options=_MODE_LABELS,
+        index=_MODE_VALUES.index(st.session_state.memory_mode),
+        key="mode_radio",
+        label_visibility="collapsed",
+        horizontal=True,
+    )
+    st.session_state.memory_mode = _MODE_VALUES[_MODE_LABELS.index(selected_label)]
+
     st.markdown("---")
 
-    # Load current profile from disk
-    profile = load_twin()
+    # Load current profile from disk — wrapped so a read error never empties the sidebar
+    try:
+        profile = load_twin()
+    except Exception as _load_err:
+        st.warning(f"Profile load failed: {_load_err}")
+        profile = {"identity": {}, "work": {}, "personal": {}, "context": {}}
 
     # ── Identity ───────────────────────────────────────────────────────────────
     st.markdown("<div class='section-label'>Identity</div>", unsafe_allow_html=True)
@@ -358,7 +379,7 @@ if user_input := st.chat_input("Talk to your twin..."):
     st.session_state.started = True
     st.session_state.messages.append({"role": "user", "content": user_input})
     with st.spinner("Thinking..."):
-        reply = chat(user_input)   # ← calls agent.py's chat()
+        reply = chat(user_input, mode=st.session_state.memory_mode)
     st.session_state.messages.append({"role": "assistant", "content": reply})
     # Rerun so the new turn renders through the loop above (with its edit button).
     st.rerun()

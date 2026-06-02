@@ -3,8 +3,15 @@
 .env
 __pycache__/
 testing.py
+
+# runtime data (twin profile, vector texts, preferences, FAISS index)
 *.json
 *.index
-history/vector_texts.json
+
+# packaging build artifacts
+*.egg-info/
+build/
+dist/
+
 .streamlit/
 fixes.md
