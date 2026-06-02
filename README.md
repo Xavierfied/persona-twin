@@ -1,42 +1,56 @@
 # PersonaTwin
 
-A digital-twin persona agent. It chats in your voice, remembers conversations
-in a FAISS vector store, and answers structured questions about your work,
-projects, and skills from a Neo4j knowledge graph.
+An AI agent that acts as your digital twin. You talk to it, it responds in your voice, remembers what you tell it, and knows your projects, skills, and background.
 
-## Project layout
+---
+
+## How it works
+
+There are two memory systems running side by side:
+
+**FAISS (vector store)** — remembers conversation. Every message you exchange gets embedded and stored. When you ask something, it pulls back the most relevant past exchanges and feeds them into the prompt as context. This is what lets the twin "remember" things you said earlier.
+
+**Neo4j (knowledge graph)** — stores structured facts about you. Your projects, skills, education, and where you work are stored as nodes and relationships. When you ask "which projects use YOLOv8?" it runs a Cypher query against the graph rather than guessing from conversation history.
+
+The agent (LangChain ReAct + Groq LLaMA) decides which tool to use per question. Simple identity questions answer straight from your injected profile. Relationship questions hit the graph. Memory recall hits FAISS. You can also update both stores from chat — profile fields update the JSON, and saying "I built a new project called X with skill Y" writes directly to the graph.
+
+---
+
+## Project structure
 
 ```
 PersonaTwin/
 ├── app.py                  Streamlit web UI
-├── main.py                 command-line interface (argparse)
-├── pyproject.toml
-├── requirements.txt
-├── personatwin/            the package
-│   ├── config.py           all paths, env vars, model name, modes
-│   ├── agent.py            ReAct agent, executors, chat() / repl()
-│   ├── tools.py            @tool definitions + TOOLS / TOOLS_FAISS / TOOLS_GRAPH
-│   ├── profile.py          twin profile (load/save/get/set/render)
+├── main.py                 CLI with argparse
+├── personatwin/
+│   ├── config.py           all settings in one place (paths, model, Neo4j creds)
+│   ├── agent.py            the ReAct agent + chat loop
+│   ├── tools.py            every tool the agent can call
+│   ├── profile.py          read/write the twin profile JSON
 │   └── memory/
-│       ├── vector.py       FAISS semantic recall
-│       ├── graph.py        Neo4j knowledge graph + Cypher QA
-│       └── preferences.py  user-correction log → fed back into memory
+│       ├── vector.py       FAISS — stores and retrieves conversation
+│       ├── graph.py        Neo4j — structured facts + Cypher queries
+│       └── preferences.py  logs edits you make to the twin's answers
 ├── data/
-│   ├── memories/           persona text, twin profile JSON, FAISS index
-│   └── history/            conversation texts, preference log
+│   ├── memories/           twin_profile.json, persona text, FAISS index
+│   └── history/            past conversation texts, preference log
 └── tests/
-    └── test_graph.py       knowledge-graph smoke test
+    └── test_graph.py       quick smoke test for the knowledge graph
 ```
+
+---
 
 ## Setup
 
-```powershell
+**1. Install dependencies**
+
+```bash
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\activate       # Windows
 pip install -r requirements.txt
 ```
 
-Create a `.env` in the project root:
+**2. Create a `.env` file in the project root**
 
 ```
 GROQ_API_KEY=your_key_here
@@ -45,37 +59,48 @@ NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=your_password
 ```
 
-## Run
+Get a Groq API key at [console.groq.com](https://console.groq.com). Neo4j Desktop runs locally — start your database before launching the app.
 
-Web UI:
+---
 
-```powershell
+## Running
+
+**Web UI**
+```bash
 streamlit run app.py
 ```
 
-Command line:
-
-```powershell
-python main.py                      # interactive chat (FAISS + graph)
-python main.py --mode graph         # knowledge-graph retrieval only
-python main.py --mode faiss         # FAISS retrieval only
-python main.py --rebuild-graph      # wipe + rebuild Neo4j, then chat
-python main.py --clear              # clear FAISS vector memory, then chat
-python main.py --ask "which projects use YOLOv8?"   # single-shot, then exit
+**Terminal**
+```bash
+python main.py                    # interactive chat
+python main.py --mode graph       # graph only
+python main.py --mode faiss       # FAISS only
+python main.py --ask "your question"   # one-shot, prints answer and exits
+python main.py --rebuild-graph    # wipe and rebuild Neo4j from scratch
+python main.py --clear            # clear FAISS conversation memory
 ```
+
+---
 
 ## Memory modes
 
-| Mode    | FAISS recall | Knowledge graph | Use for                                   |
-|---------|:------------:|:---------------:|-------------------------------------------|
-| `all`   | ✓            | ✓               | normal use (default)                      |
-| `faiss` | ✓            | —               | testing semantic recall in isolation      |
-| `graph` | —            | ✓               | testing structured graph queries in isolation |
+| Mode | What's active | When to use |
+|---|---|---|
+| `all` | FAISS + graph | normal use |
+| `faiss` | FAISS only | testing conversation recall |
+| `graph` | graph only | testing structured queries |
 
-The web UI exposes the same switch in the sidebar (**Memory Backend**).
+The web UI has a toggle for this directly in the chat panel.
 
-## Test the knowledge graph
+---
 
-```powershell
-python tests/test_graph.py
-```
+## Updating your twin from chat
+
+| What you want to change | How to say it |
+|---|---|
+| Personal details (name, role, company, interests) | "my role is now X" / "I work at Y" |
+| Add a project | "I built a project called X using LangChain and FAISS" |
+| Add a skill | "I picked up Rust" / "I used Whisper in the BPO project" |
+| Update education | "I'm in my 7th semester now" |
+
+Profile fields write to `twin_profile.json`. Projects, skills, and education write directly to the Neo4j graph. Role and company sync to both automatically.

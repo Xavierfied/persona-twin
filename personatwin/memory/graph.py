@@ -281,3 +281,126 @@ def graph_is_populated() -> bool:
     """Check if graph already has data, avoids rebuilding every startup."""
     result = graph.query("MATCH (n) RETURN count(n) as count")
     return result[0]["count"] > 0
+
+
+# ── Graph-owned reads (single source of truth for structural data) ──────────────
+# These let tools derive project links / education from the graph instead of
+# hardcoding a second copy that would drift out of sync.
+
+def project_links() -> list[dict]:
+    """All projects + their GitHub URLs (github may be None). Graph is the owner."""
+    return graph.query(
+        "MATCH (p:Project) RETURN p.name AS name, p.github AS github ORDER BY p.name"
+    )
+
+
+def university_name() -> str | None:
+    """The university the person studies at, or None."""
+    rows = graph.query(
+        "MATCH (:Person)-[:STUDIES_AT]->(u:University) RETURN u.name AS name LIMIT 1"
+    )
+    return rows[0]["name"] if rows else None
+
+
+# ── Write-through for scalars that live in BOTH the profile and the graph ───────
+# role and company are profile-owned for conversation, but the graph also stores
+# them (Person.role, WORKS_AT -> Company) for relationship queries. Keep them in
+# sync so a profile edit can never disagree with a graph answer.
+
+def sync_scalars(role: str | None = None, company: str | None = None) -> None:
+    """Patch the graph's Person.role / Company name to match the profile."""
+    if role:
+        graph.query("MATCH (m:Person) SET m.role = $role", {"role": role})
+    if company:
+        # Rename the single linked Company node in place (preserves WORKS_AT);
+        # if none is linked yet, create + link it.
+        renamed = graph.query(
+            "MATCH (:Person)-[:WORKS_AT]->(c:Company) SET c.name = $company RETURN c.name AS name",
+            {"company": company},
+        )
+        if not renamed:
+            graph.query(
+                "MATCH (m:Person) MERGE (c:Company {name: $company}) MERGE (m)-[:WORKS_AT]->(c)",
+                {"company": company},
+            )
+
+
+# ── Graph-owned writes (chat can edit structural data via these) ────────────────
+# All MERGE/SET, all parameterized, never DELETE. The relationship type in
+# add_project is chosen from a fixed allow-list (BUILT / WORKING_ON), never from
+# raw user text, so the f-string interpolation is safe.
+
+_WORKING_WORDS = {"building", "working", "working_on", "working on", "wip", "in progress", "ongoing"}
+
+
+def add_project(name, relation="built", github=None, ptype=None, status=None, skills=None):
+    """
+    MERGE a Project, link it to the person (BUILT or WORKING_ON), and attach skills
+    (each MERGEd as a Skill with HAS_SKILL on the person and USES on the project).
+    Idempotent. Returns the relationship type used.
+    """
+    rel = "WORKING_ON" if str(relation).strip().lower() in _WORKING_WORDS else "BUILT"
+
+    graph.query(
+        "MERGE (p:Project {name:$name}) "
+        "SET p.github = coalesce($github, p.github), "
+        "    p.type   = coalesce($type,   p.type), "
+        "    p.status = coalesce($status, p.status)",
+        {"name": name, "github": github, "type": ptype, "status": status},
+    )
+    graph.query(
+        f"MATCH (m:Person) MATCH (p:Project {{name:$name}}) MERGE (m)-[:{rel}]->(p)",
+        {"name": name},
+    )
+    for s in (skills or []):
+        s = s.strip()
+        if not s:
+            continue
+        graph.query("MERGE (s:Skill {name:$s})", {"s": s})
+        graph.query("MATCH (m:Person) MATCH (s:Skill {name:$s}) MERGE (m)-[:HAS_SKILL]->(s)", {"s": s})
+        graph.query(
+            "MATCH (p:Project {name:$name}) MATCH (s:Skill {name:$s}) MERGE (p)-[:USES]->(s)",
+            {"name": name, "s": s},
+        )
+    return rel
+
+
+def add_skill(name, project=None) -> bool:
+    """
+    MERGE a Skill + HAS_SKILL on the person. If `project` is given AND exists, also
+    MERGE a USES edge. Returns True iff the project link was made.
+    """
+    graph.query("MERGE (s:Skill {name:$name})", {"name": name})
+    graph.query("MATCH (m:Person) MATCH (s:Skill {name:$name}) MERGE (m)-[:HAS_SKILL]->(s)", {"name": name})
+    if not project:
+        return False
+    rows = graph.query(
+        "MATCH (p:Project {name:$project}) MATCH (s:Skill {name:$name}) "
+        "MERGE (p)-[u:USES]->(s) RETURN count(u) AS n",
+        {"project": project, "name": name},
+    )
+    return bool(rows and rows[0]["n"])
+
+
+def set_education(university=None, degree=None, semester=None, grad_year=None) -> None:
+    """Update the University (rename-in-place / create) and Person education props."""
+    if university:
+        renamed = graph.query(
+            "MATCH (:Person)-[:STUDIES_AT]->(u:University) SET u.name=$u RETURN u.name AS name",
+            {"u": university},
+        )
+        if not renamed:
+            graph.query(
+                "MATCH (m:Person) MERGE (u:University {name:$u}) MERGE (m)-[:STUDIES_AT]->(u)",
+                {"u": university},
+            )
+
+    sets, params = [], {}
+    if degree:
+        sets.append("m.degree=$degree");       params["degree"] = degree
+    if semester:
+        sets.append("m.semester=$semester");   params["semester"] = semester
+    if grad_year:
+        sets.append("m.grad_year=$grad_year"); params["grad_year"] = grad_year
+    if sets:
+        graph.query("MATCH (m:Person) SET " + ", ".join(sets), params)

@@ -35,7 +35,7 @@ HISTORY_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── LLM (Groq) ───────────────────────────────────────────────────────────────
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-LLM_MODEL    = "llama-3.3-70b-versatile"   # do not change — agent + Cypher both rely on it
+LLM_MODEL    = "qwen/qwen3-32b"   # do not change — agent + Cypher both rely on it
 LLM_TEMPERATURE_CHAT  = 0.7                 # conversational agent
 LLM_TEMPERATURE_QUERY = 0.0                 # deterministic Cypher generation
 
@@ -54,3 +54,8 @@ EMBED_DIMENSIONS = 384
 NEO4J_URI      = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USERNAME = os.getenv("NEO4J_USERNAME", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
+
+# ── Static personal links ────────────────────────────────────────────────────
+# A genuinely static personal URL with no home in the profile schema or the
+# relationship graph — kept here as the single source so it can't drift.
+GITHUB_PROFILE_URL = "https://github.com/Xavierfied"

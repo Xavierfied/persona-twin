@@ -187,21 +187,6 @@ with st.sidebar:
     st.markdown("### 🧠 Twin Profile")
     st.markdown("<div class='chat-subheader'>Your digital identity — editable here or via chat</div>",
                 unsafe_allow_html=True)
-
-    # ── Memory mode switcher ───────────────────────────────────────────────────
-    st.markdown("<div class='section-label'>Memory Backend</div>", unsafe_allow_html=True)
-    _MODE_LABELS = ["FAISS + Graph", "Graph only", "FAISS only"]
-    _MODE_VALUES = ["all", "graph", "faiss"]
-    selected_label = st.radio(
-        "mode",
-        options=_MODE_LABELS,
-        index=_MODE_VALUES.index(st.session_state.memory_mode),
-        key="mode_radio",
-        label_visibility="collapsed",
-        horizontal=True,
-    )
-    st.session_state.memory_mode = _MODE_VALUES[_MODE_LABELS.index(selected_label)]
-
     st.markdown("---")
 
     # Load current profile from disk — wrapped so a read error never empties the sidebar
@@ -312,6 +297,15 @@ with st.sidebar:
         }
 
         save_twin(updated)
+
+        # Write-through: role/company also live in the graph — keep them in sync
+        # so a sidebar edit can't disagree with a graph answer. Silent if Neo4j is down.
+        try:
+            from personatwin.memory.graph import sync_scalars
+            sync_scalars(role=role.strip() or None, company=company.strip() or None)
+        except Exception:
+            pass
+
         st.success("Profile saved ✓")
         # Rerun so the agent picks up new twin_as_text() on next chat turn
         st.rerun()
@@ -324,6 +318,21 @@ st.markdown("""
     <div class='chat-subheader'>your digital twin — knows you, remembers you, thinks with you</div>
 </div>
 """, unsafe_allow_html=True)
+
+# Memory-backend switch lives in the main panel (not the sidebar) so it's always
+# visible even if the sidebar is collapsed.
+_MODE_LABELS = ["FAISS + Graph", "Graph only", "FAISS only"]
+_MODE_VALUES = ["all", "graph", "faiss"]
+_mode_col, _ = st.columns([3, 2])
+with _mode_col:
+    selected_label = st.radio(
+        "Memory backend",
+        options=_MODE_LABELS,
+        index=_MODE_VALUES.index(st.session_state.memory_mode),
+        key="mode_radio",
+        horizontal=True,
+    )
+st.session_state.memory_mode = _MODE_VALUES[_MODE_LABELS.index(selected_label)]
 
 # Render all past messages in this session.
 # Assistant messages get an inline ✏ edit button. Editing one opens a text_area

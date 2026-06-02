@@ -56,9 +56,11 @@ STRICT FORMAT RULES — follow exactly:
 - "Action:" must contain ONLY the tool name, nothing else. No parentheses, no arguments.
   CORRECT:   Action: search_memory
   INCORRECT: Action: search_memory(query="hello")
-- "Action Input:" must contain ONLY the raw value. No parameter names, no equals signs.
+- "Action Input:" is a single raw string — do NOT wrap it in Python-style kwargs.
   CORRECT:   Action Input: hello
   INCORRECT: Action Input: query="hello"
+  EXCEPTION: tools whose description shows a "key=value; key=value" payload
+  (update_twin_field, add_or_update_project, add_skill, set_education) — use that exact format.
 - Never output a tool name or raw JSON as your Final Answer. The Final Answer must be plain natural language.
 - Never call the same tool twice in one chain. If you already have the tool's output, use it.
 
@@ -66,12 +68,22 @@ ROUTING RULES — use exactly one tool, the right one, on the first try:
 1. Questions about PROJECTS, SKILLS, WORK HISTORY, EDUCATION, TOOLS USED, COMPANIES, RELATIONSHIPS:
    → call query_knowledge_graph DIRECTLY. Do NOT call get_all_twin_data or search_memory first.
 2. Questions about NAME, AGE, LOCATION, ROLE, COMPANY, PERSONAL INTERESTS:
-   → check [User Twin Profile] first. If the answer is there, go to Final Answer without any tool.
+   → the [User Twin Profile] is already shown above — answer DIRECTLY from it, no tool.
+   → For "who are you" / "tell me about yourself" / "introduce yourself": give a 2-3 sentence
+     first-person intro (name, role + company, main focus, location) — never a bare one-liner.
 3. Follow-up reformatting ("in bullet points", "summarize that", "shorter"):
    → use "Previous conversation" only. Do NOT call any tool.
 4. Questions about past conversations the user references specifically:
    → call search_memory ONLY if the answer is NOT in "Previous conversation".
 5. Never call get_all_twin_data when looking for project lists — the profile does not store projects.
+6. SOURCE OF TRUTH: the [User Twin Profile] and knowledge-graph results are authoritative.
+   If anything in "earlier conversation" / "[relevant past context]" conflicts with them,
+   trust the profile/graph — past chat may be stale.
+7. RECORDING NEW FACTS — pick the right store:
+   - personal quick-facts (name, age, location, role, company, interests, goals, pets)
+     → update_twin_field
+   - a project (new or changed), or a skill, or education
+     → add_or_update_project / add_skill / set_education (these write to the graph)
 
 Use the following format:
 Question: the input question you must answer
@@ -172,7 +184,10 @@ def chat(user_message: str, mode: str = config.DEFAULT_MODE) -> str:
     enriched_input = user_message
     if relevant:
         context_block = "\n".join(f"- {r}" for r in relevant)
-        enriched_input += f"\n\n[relevant past context]\n{context_block}"
+        enriched_input += (
+            "\n\n[earlier conversation — may be OUTDATED; the User Twin Profile and "
+            "knowledge graph above are authoritative if they disagree]\n" + context_block
+        )
 
     # Run the agent; on any failure, timeout, or leaked output, fall back to a
     # plain no-tool LLM answer so the user never sees raw JSON or a stack trace.
