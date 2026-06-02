@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-TWIN_FILE = Path("memories/twin_profile.json")
+TWIN_FILE = Path(__file__).resolve().parent / "memories" / "twin_profile.json"
 
 DEFAULT_PROFILE = {
     "Identity": {
