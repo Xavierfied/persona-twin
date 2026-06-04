@@ -34,26 +34,43 @@ DEFAULT_PROFILE = {
 """
 
 
-def load_twin() -> dict:
-    if TWIN_FILE.exists():
+def _twin_path(profile_path=None) -> Path:
+    """
+    Resolve the profile.json path. Explicit path wins; otherwise use the ACTIVE
+    persona's profile so every twin read/write stays isolated per persona.
+    Falls back to the legacy single-file path if the persona layer is unavailable.
+    """
+    if profile_path:
+        return Path(profile_path)
+    try:
+        from persona_manager import get_persona_paths
+        return get_persona_paths()["profile"]
+    except Exception:
+        return TWIN_FILE
+
+
+def load_twin(profile_path=None) -> dict:
+    path = _twin_path(profile_path)
+    if path.exists():
         try:
-            with open(TWIN_FILE, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 content = f.read().strip()
                 if not content:
                     raise ValueError("Empty File")
                 return json.loads(content)
         except (json.JSONDecodeError, ValueError):
             # File exists but is empty/corrupted -> reset to default
-            save_twin(DEFAULT_PROFILE)
+            save_twin(DEFAULT_PROFILE, path)
             return DEFAULT_PROFILE
-        
-    save_twin(DEFAULT_PROFILE)
+
+    save_twin(DEFAULT_PROFILE, path)
     return DEFAULT_PROFILE
 
 
-def save_twin(profile: dict):
-    TWIN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(TWIN_FILE, "w") as f:
+def save_twin(profile: dict, profile_path=None):
+    path = _twin_path(profile_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(profile, f, indent=2)
 
 

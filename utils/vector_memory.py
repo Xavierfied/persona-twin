@@ -8,20 +8,26 @@ import numpy as np
 import json
 from sentence_transformers import SentenceTransformer
 
-# Small, fast model - 684 DIM vector
+# Small, fast model — 384-dim vectors. Loaded once and shared across all personas.
 EMBED_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
 DIMENSIONS  = 384
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-MEMORIES_DIR = BASE_DIR / "memories"
-HISTORY_DIR = BASE_DIR / "history"
-INDEX_FILE = MEMORIES_DIR / "vector_memory.index"
-TEXTS_FILE = HISTORY_DIR / "vector_texts.json"
-
-MEMORIES_DIR.mkdir(parents=True, exist_ok=True)
-HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-
 # ------------------------
+
+def _get_paths(index_file=None, texts_file=None):
+    """
+    Resolve the FAISS index + paired-texts paths for the ACTIVE persona.
+    Explicit overrides win, so callers (and tests) can target a specific persona.
+    """
+    if index_file and texts_file:
+        return Path(index_file), Path(texts_file)
+    from persona_manager import get_persona_paths
+    paths = get_persona_paths()
+    return (
+        Path(index_file) if index_file else paths["faiss"],
+        Path(texts_file) if texts_file else paths["texts"],
+    )
+
 
 def _embed(texts):
     """Encode + L2-normalize so inner product equals cosine similarity."""
@@ -29,11 +35,13 @@ def _embed(texts):
     return np.array(vectors, dtype="float32")
 
 
-def _load_index():
+def _load_index(index_file=None, texts_file=None):
     """Load FAISS index + paired texts from disk, or create fresh ones."""
-    if os.path.exists(INDEX_FILE) and os.path.exists(TEXTS_FILE) and TEXTS_FILE.stat().st_size > 0:
-        index = faiss.read_index(str(INDEX_FILE))
-        with TEXTS_FILE.open("r", encoding="utf-8") as f:
+    index_file, texts_file = _get_paths(index_file, texts_file)
+
+    if index_file.exists() and texts_file.exists() and texts_file.stat().st_size > 0:
+        index = faiss.read_index(str(index_file))
+        with texts_file.open("r", encoding="utf-8") as f:
             try:
                 texts = json.load(f)
             except json.JSONDecodeError:
@@ -44,34 +52,36 @@ def _load_index():
             index = faiss.IndexFlatIP(DIMENSIONS)
             if texts:
                 index.add(_embed(texts))
-            _save_index(index, texts)
+            _save_index(index, texts, index_file, texts_file)
     else:
         index = faiss.IndexFlatIP(DIMENSIONS)  # cosine similarity (vectors are normalized)
         texts = []
 
     return index, texts
 
-def _save_index(index, texts):
-    MEMORIES_DIR.mkdir(parents=True, exist_ok=True)
-    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-    faiss.write_index(index, str(INDEX_FILE))
-    with TEXTS_FILE.open("w", encoding="utf-8") as f:
+
+def _save_index(index, texts, index_file=None, texts_file=None):
+    index_file, texts_file = _get_paths(index_file, texts_file)
+    index_file.parent.mkdir(parents=True, exist_ok=True)
+    texts_file.parent.mkdir(parents=True, exist_ok=True)
+    faiss.write_index(index, str(index_file))
+    with texts_file.open("w", encoding="utf-8") as f:
         json.dump(texts, f, indent=2)
 
 
-def add_to_memory(text: str):
-    """Embed a message and store it in the FAISS index."""
-    index, texts = _load_index()
+def add_to_memory(text: str, index_file=None, texts_file=None):
+    """Embed a message and store it in the active persona's FAISS index."""
+    index, texts = _load_index(index_file, texts_file)
 
     index.add(_embed([text]))
     texts.append(text)
 
-    _save_index(index, texts)
+    _save_index(index, texts, index_file, texts_file)
 
 
-def retrieve_relevant(query: str, k: int = 5) -> list[str]:
+def retrieve_relevant(query: str, k: int = 5, index_file=None, texts_file=None) -> list[str]:
     """Find the k most semantically similar past messages to the query."""
-    index, texts = _load_index()
+    index, texts = _load_index(index_file, texts_file)
 
     if index.ntotal == 0:        # nothing stored yet
         return []
@@ -82,8 +92,10 @@ def retrieve_relevant(query: str, k: int = 5) -> list[str]:
     return [texts[i] for i in I[0] if i < len(texts)]
 
 
-def clear_vector_memory():
-    for f in [INDEX_FILE, TEXTS_FILE]:
+def clear_vector_memory(index_file=None, texts_file=None):
+    """Delete the active persona's FAISS index + paired texts."""
+    index_file, texts_file = _get_paths(index_file, texts_file)
+    for f in [index_file, texts_file]:
         if f.exists():
             f.unlink()
     print("Vector memory cleared.")

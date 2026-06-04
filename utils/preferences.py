@@ -14,30 +14,44 @@ from pathlib import Path
 from utils.vector_memory import add_to_memory
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+# Legacy fallback path, used only if the persona layer is unavailable.
 PREF_FILE = BASE_DIR / "history" / "preferences.json"
 
 
-def _load() -> list:
-    if PREF_FILE.exists():
+def _pref_path(pref_path=None) -> Path:
+    """Resolve the active persona's preferences.json (explicit path wins)."""
+    if pref_path:
+        return Path(pref_path)
+    try:
+        from persona_manager import get_persona_paths
+        return get_persona_paths()["prefs"]
+    except Exception:
+        return PREF_FILE
+
+
+def _load(pref_path=None) -> list:
+    path = _pref_path(pref_path)
+    if path.exists():
         try:
-            return json.loads(PREF_FILE.read_text(encoding="utf-8") or "[]")
+            return json.loads(path.read_text(encoding="utf-8") or "[]")
         except json.JSONDecodeError:
             return []
     return []
 
 
-def save_preference(question: str, original: str, edited: str) -> None:
+def save_preference(question: str, original: str, edited: str, pref_path=None) -> None:
     """Record a user correction and feed the preferred answer back into memory."""
-    PREF_FILE.parent.mkdir(parents=True, exist_ok=True)
+    path = _pref_path(pref_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    records = _load()
+    records = _load(path)
     records.append({
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "question":  question,
         "original":  original,
         "edited":    edited,
     })
-    PREF_FILE.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(records, indent=2), encoding="utf-8")
 
     # Teach the corrected version so the twin answers this way next time.
     if question.strip():

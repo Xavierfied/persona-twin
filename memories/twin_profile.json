@@ -5,8 +5,8 @@
     "location": "LHR-PAK"
   },
   "work": {
-    "role": "Senior Ai Solutions Engineer",
-    "company": "Meta",
+    "role": "SWE L2",
+    "company": "Google",
     "skills": [
       "Computer Vision",
       "ML pipelines",
@@ -35,7 +35,9 @@
     "goals": []
   },
   "context": {
-    "current_projects": [],
+    "current_projects": [
+      "BPO QA Agent"
+    ],
     "notes": ""
   }
 }

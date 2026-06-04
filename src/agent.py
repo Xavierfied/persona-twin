@@ -13,16 +13,45 @@ from langchain_classic.agents import AgentExecutor, create_react_agent
 """_Project Imports__________________________________________________________________________
 """
 from twin import set_field, twin_as_text
-from utils.vector_memory import add_to_memory, retrieve_relevant, clear_vector_memory
+from utils.vector_memory import add_to_memory, retrieve_relevant
+from style.prompt_builder import build_style_block
+from persona_manager import (
+    get_active_persona, get_persona_paths,
+    clear_persona_memory, migrate_legacy_data,
+)
 
 load_dotenv()
 
 
+def _log_turn(user_message: str, reply: str):
+    """
+    Persist a turn as embeddings so past conversations stay semantically
+    searchable. Replaces the old plain-text chat log. Failures are swallowed
+    so logging can never crash a chat turn.
+    """
+    try:
+        add_to_memory(f"User: {user_message}")
+        add_to_memory(f"Agent: {reply}")
+    except Exception:
+        pass
+
+
 """_Persona________________________________________________________________________________
 """
-BASE_DIR = Path(__file__).resolve().parent.parent
-with (BASE_DIR / "memories" / "personainfo.txt").open("r", encoding="utf-8") as f:
-    PERSONA = f.read().strip()
+# Move any pre-persona data into personas/Momin on first run, then load the
+# active persona's system prompt. Runs before PERSONA is read so the prompt
+# reflects the correct persona from the very first import.
+migrate_legacy_data()
+
+
+def _load_persona_text() -> str:
+    try:
+        return get_persona_paths()["prompt"].read_text(encoding="utf-8").strip()
+    except Exception:
+        return "You are an AI digital twin. Respond in first person, helpful and direct."
+
+
+PERSONA = _load_persona_text()
 
 """_Loading LLM____________________________________________________________________________
 """
@@ -138,7 +167,9 @@ Begin!
 Question: {input}
 Thought:{agent_scratchpad}"""
 
-prompt = PromptTemplate.from_template(_REACT_TEMPLATE).partial(persona=PERSONA)
+# `persona` is supplied at invoke time (not partialled) so reload_agent() can
+# swap personas without rebuilding the agent/executor.
+prompt = PromptTemplate.from_template(_REACT_TEMPLATE)
 
 def _format_history(history: list) -> str:
     if not history:
@@ -196,6 +227,18 @@ def _looks_broken(reply: str) -> bool:
     return any(marker in reply for marker in _STOP_MARKERS)
 
 
+def reload_agent():
+    """
+    Re-read the active persona's prompt and clear in-session history.
+    Call after switching/creating a persona or editing its prompt. The agent and
+    executor don't need rebuilding because `persona` is passed at invoke time.
+    """
+    global PERSONA, chat_history
+    PERSONA = _load_persona_text()
+    chat_history = []
+    print(f"  [agent] reloaded for persona: {get_active_persona()}")
+
+
 """________________________________________________________________________________________
 """
 def chat(user_message: str) -> str:
@@ -210,25 +253,29 @@ def chat(user_message: str) -> str:
         reply = "Hello! How can I help you?"
         chat_history.append(HumanMessage(content=user_message))
         chat_history.append(AIMessage(content=reply))
-        add_to_memory(f"User: {user_message}")
-        add_to_memory(f"Assistant: {reply}")
+        _log_turn(user_message, reply)
         return reply
 
     # Build twin context for the prompt.
-    twin_context = twin_as_text()
+    twin_context = twin_as_text() + build_style_block()
 
-    # Retrieve semantically relevant past messages and append to the input.
+    # Retrieve semantically relevant past messages and prepend them as context.
     relevant = retrieve_relevant(user_message, k=3)
-    enriched_input = user_message
     if relevant:
         context_block = "\n".join(f"- {r}" for r in relevant)
-        enriched_input += f"\n\n[relevant past context]\n{context_block}"
+        enriched_input = (
+            f"[relevant past context]\n{context_block}"
+            f"\n\nUser: {user_message}"
+        )
+    else:
+        enriched_input = user_message
 
     # Run the agent; on any failure, timeout, or leaked output, fall back to a
     # plain no-tool LLM answer so the user never sees raw JSON or a stack trace.
     try:
         result = agent_executor.invoke({
             "input":        enriched_input,
+            "persona":      PERSONA,
             "twin_context": twin_context,
             "chat_history": _format_history(chat_history),
         })
@@ -244,9 +291,8 @@ def chat(user_message: str) -> str:
     chat_history.append(HumanMessage(content=user_message))
     chat_history.append(AIMessage(content=reply))
 
-    # Store into FAISS for long-term recall.
-    add_to_memory(f"User: {user_message}")
-    add_to_memory(f"Assistant: {reply}")
+    # Persist the turn as embeddings for long-term semantic recall.
+    _log_turn(user_message, reply)
 
     return reply
 
@@ -259,7 +305,7 @@ if __name__ == "__main__":
             break
         if msg == "clear":
             chat_history.clear()
-            clear_vector_memory()
+            clear_persona_memory()
             print("Memory cleared (chat history + vector store).")
             continue
         if not msg:

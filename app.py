@@ -1,7 +1,26 @@
+import os
+import tempfile
 import streamlit as st
-from src.agent import chat
+from pathlib import Path
+from src.agent import chat, reload_agent
 from twin import load_twin, save_twin
 from utils.preferences import save_preference
+from persona_manager import (
+    list_personas, get_active_persona, set_active_persona,
+    create_persona, delete_persona, get_persona_paths,
+    clear_persona_memory, clear_all_persona_data,
+)
+
+try:
+    from ingestion.pipeline import (
+        detect_and_parse, save_ingested,
+        get_ingestion_stats,
+    )
+    from style.extractor import refresh_style_profile
+    from style.prompt_builder import get_style_summary
+    _INGESTION_AVAILABLE = True
+except ImportError:
+    _INGESTION_AVAILABLE = False
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -165,6 +184,34 @@ html, body, [class*="css"] {
     font-family: 'JetBrains Mono', monospace !important;
     font-size: 0.78rem !important;
 }
+
+/* ── Voice Data sidebar section header ── */
+.sidebar-section {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    color: #a78bfa;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    margin-top: 1.2rem;
+    margin-bottom: 0.4rem;
+    padding-bottom: 0.3rem;
+    border-bottom: 1px solid #222228;
+}
+
+/* ── Source/doc item row ── */
+.doc-item {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.68rem;
+    color: #6b6b78;
+    padding: 0.15rem 0;
+}
+
+/* ── Thin sidebar divider ── */
+hr.sdiv {
+    border: none;
+    border-top: 1px solid #222228;
+    margin: 0.8rem 0;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -178,17 +225,95 @@ if "editing" not in st.session_state:
     st.session_state.editing = None  # index of the assistant message being edited
 if "started" not in st.session_state:
     st.session_state.started = False  # has the user sent at least one message
+if "active_persona" not in st.session_state:
+    st.session_state["active_persona"] = get_active_persona()
+if "confirm_clear" not in st.session_state:
+    st.session_state["confirm_clear"] = False
 
 
-# ── Sidebar — Twin Profile Editor ──────────────────────────────────────────────
+# ── Sidebar ──────────────────────────────────────────────────────────────────--
 with st.sidebar:
-    st.markdown("### 🧠 Twin Profile")
-    st.markdown("<div class='chat-subheader'>Your digital identity — editable here or via chat</div>",
+    st.markdown("### 🧠 PersonaTwin")
+    st.markdown("<div class='chat-subheader'>Multi-persona digital twin — switch, edit, train</div>",
                 unsafe_allow_html=True)
     st.markdown("---")
 
-    # Load current profile from disk
-    profile = load_twin()
+    # ── SECTION 1: Persona selector ──────────────────────────────────────────────
+    st.markdown("<div class='sidebar-section'>Persona</div>", unsafe_allow_html=True)
+
+    personas = list_personas()
+    selected = st.selectbox(
+        "Active persona",
+        options=personas,
+        index=personas.index(st.session_state["active_persona"])
+              if st.session_state["active_persona"] in personas else 0,
+        label_visibility="collapsed",
+        key="persona_select",
+    )
+    # detect a real change via session_state comparison (the source of truth)
+    if selected != st.session_state["active_persona"]:
+        set_active_persona(selected)
+        st.session_state["active_persona"] = selected
+        st.session_state["messages"]       = []
+        st.session_state["started"]        = False
+        try:
+            reload_agent()
+        except Exception as e:
+            st.warning(f"Agent reload warning: {e}")
+        st.rerun()
+
+    with st.expander("+ New persona"):
+        new_name = st.text_input("Name", key="new_persona_name")
+        new_prompt = st.text_area(
+            "Persona prompt (how they speak, who they are)",
+            height=100,
+            key="new_persona_prompt",
+        )
+        if st.button("Create", key="create_persona_btn"):
+            if new_name.strip():
+                create_persona(new_name.strip(), new_prompt.strip() or None)
+                set_active_persona(new_name.strip())
+                st.session_state["active_persona"] = new_name.strip()
+                st.session_state["messages"]       = []
+                st.session_state["started"]        = False
+                try:
+                    reload_agent()
+                except Exception as e:
+                    st.warning(f"Agent reload warning: {e}")
+                st.rerun()
+            else:
+                st.warning("Enter a name first")
+
+    st.markdown("<hr class='sdiv'>", unsafe_allow_html=True)
+
+    # Resolve the active persona's file paths once for every section below.
+    paths = get_persona_paths()
+
+    # ── SECTION 2: Persona prompt editor ─────────────────────────────────────────
+    st.markdown("<div class='sidebar-section'>Persona Prompt</div>", unsafe_allow_html=True)
+
+    current_prompt = paths["prompt"].read_text(encoding="utf-8") \
+        if paths["prompt"].exists() else ""
+    edited_prompt = st.text_area(
+        "Edit how this persona speaks",
+        value=current_prompt,
+        height=140,
+        key="persona_prompt_editor",
+        label_visibility="collapsed",
+    )
+    if st.button("Save Prompt", key="save_prompt_btn"):
+        paths["prompt"].write_text(edited_prompt, encoding="utf-8")
+        reload_agent()
+        st.success("Prompt saved ✓")
+        st.rerun()
+
+    st.markdown("<hr class='sdiv'>", unsafe_allow_html=True)
+
+    # ── SECTION 3: Profile editor ────────────────────────────────────────────────
+    st.markdown("<div class='sidebar-section'>Profile</div>", unsafe_allow_html=True)
+
+    # Load this persona's profile from disk.
+    profile = load_twin(paths["profile"])
 
     # ── Identity ───────────────────────────────────────────────────────────────
     st.markdown("<div class='section-label'>Identity</div>", unsafe_allow_html=True)
@@ -290,10 +415,145 @@ with st.sidebar:
             }
         }
 
-        save_twin(updated)
+        save_twin(updated, paths["profile"])
         st.success("Profile saved ✓")
         # Rerun so the agent picks up new twin_as_text() on next chat turn
         st.rerun()
+
+    st.markdown("<hr class='sdiv'>", unsafe_allow_html=True)
+
+    # ── SECTION 4: Voice Data ────────────────────────────────────────────────────
+    if _INGESTION_AVAILABLE:
+        st.markdown(
+            "<div class='sidebar-section'>Voice Data</div>",
+            unsafe_allow_html=True
+        )
+
+        summary = get_style_summary(style_path=paths["style"])
+        st.markdown(
+            f"<div style='font-family:Space Mono,monospace;font-size:0.65rem;"
+            f"color:#555560;margin-bottom:0.8rem;'>{summary}</div>",
+            unsafe_allow_html=True
+        )
+
+        uploaded = st.file_uploader(
+            "Drop your data",
+            type=["zip", "txt", "csv", "js", "json"],
+            help="Twitter archive zip, LinkedIn export zip, WhatsApp .txt, or plain notes",
+            label_visibility="collapsed"
+        )
+
+        if uploaded is not None:
+            tmp_path = None
+            try:
+                suffix = Path(uploaded.name).suffix
+                with tempfile.NamedTemporaryFile(
+                    delete=False, suffix=suffix
+                ) as tmp:
+                    tmp.write(uploaded.getvalue())
+                    tmp_path = tmp.name
+
+                with st.spinner(f"Processing {uploaded.name}..."):
+                    posts = detect_and_parse(tmp_path)
+                    added = save_ingested(posts, posts_path=paths["posts"])
+                    refresh_style_profile(
+                        posts_path=paths["posts"],
+                        style_path=paths["style"],
+                    )
+
+                if added > 0:
+                    st.success(f"+ {added} new posts added to voice profile")
+                else:
+                    st.info("No new posts found (may already be ingested)")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Could not parse file: {str(e)}")
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+
+        stats = get_ingestion_stats(posts_path=paths["posts"])
+        if stats.get("total", 0) > 0:
+            for source, count in stats.items():
+                if source == "total":
+                    continue
+                st.markdown(
+                    f"<div class='doc-item'>&#9658; {source}: {count} posts</div>",
+                    unsafe_allow_html=True
+                )
+    else:
+        st.markdown(
+            "<div class='sidebar-section'>Voice Data</div>",
+            unsafe_allow_html=True
+        )
+        st.markdown(
+            "<div class='doc-item'>Ingestion module not available</div>",
+            unsafe_allow_html=True
+        )
+
+    st.markdown("<hr class='sdiv'>", unsafe_allow_html=True)
+
+    # ── SECTION 5: Memory controls ───────────────────────────────────────────────
+    st.markdown("<div class='sidebar-section'>Memory</div>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("Clear Chat", key="clear_chat_btn"):
+            st.session_state.messages = []
+            st.session_state.started  = False
+            reload_agent()   # resets in-session chat_history list
+            st.rerun()
+    with col2:
+        if st.button("Clear Memory", key="clear_memory_btn"):
+            clear_persona_memory()   # wipes FAISS only
+            st.session_state.messages = []
+            st.session_state.started  = False
+            reload_agent()
+            st.success("Memory cleared")
+            st.rerun()
+
+    # nuclear option — separate button with confirmation
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("⚠ Clear ALL data for this persona", key="clear_all_btn"):
+        if st.session_state.get("confirm_clear"):
+            clear_all_persona_data()
+            st.session_state.messages = []
+            st.session_state.started  = False
+            st.session_state.confirm_clear = False
+            reload_agent()
+            st.rerun()
+        else:
+            st.session_state.confirm_clear = True
+            st.warning("Click again to confirm — this deletes all "
+                       "memory, posts, and style data for this persona")
+
+    st.markdown("<hr class='sdiv'>", unsafe_allow_html=True)
+
+    # ── SECTION 6: Danger zone ───────────────────────────────────────────────────
+    with st.expander("Delete this persona"):
+        st.markdown(
+            "<div style='font-family:Space Mono,monospace;"
+            "font-size:0.68rem;color:#ef4444;'>"
+            "This permanently deletes the persona and all its data."
+            "</div>",
+            unsafe_allow_html=True
+        )
+        if st.button("Delete persona", key="delete_persona_btn"):
+            name_to_del = get_active_persona()
+            if len(list_personas()) <= 1:
+                st.error("Cannot delete last persona")
+            else:
+                delete_persona(name_to_del)
+                new_active = list_personas()[0]
+                set_active_persona(new_active)
+                st.session_state["active_persona"] = new_active
+                st.session_state["messages"]       = []
+                st.session_state["started"]        = False
+                try:
+                    reload_agent()
+                except Exception as e:
+                    st.warning(f"Agent reload warning: {e}")
+                st.rerun()
 
 
 # ── Main panel — Chat ──────────────────────────────────────────────────────────

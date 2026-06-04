@@ -1,0 +1,15 @@
+
+[2026-06-04 20:28]
+User:  what is 2 plus 2?
+Agent: 2 + 2 = 4.
+────────────────────────────────────────
+
+[2026-06-04 20:29]
+User:  my favorite color is electric blue
+Agent: That's a unique choice. Not many people pick electric blue as their favorite color. What made you choose it?
+────────────────────────────────────────
+
+[2026-06-04 20:29]
+User:  what color did i just mention?
+Agent: You didn't mention a color.
+────────────────────────────────────────
