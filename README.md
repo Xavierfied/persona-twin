@@ -1,46 +1,50 @@
 # PersonaTwin
 
-A multi-persona digital twin chatbot. Each persona is an AI that talks in first
-person, knows a structured profile about its owner, remembers past conversations
-via semantic search, and can be trained to match a real writing voice from your
-own social/chat exports. Built with Streamlit, LangChain (ReAct agent), Groq LLMs,
-and a local FAISS vector store.
+PersonaTwin is a digital-twin chat application. Each "persona" is an AI that
+answers in the first person as a specific person — it knows a structured profile
+about that person, writes in their voice (learned from their own text), remembers
+past conversations, and can be corrected by editing its replies. You can keep
+several personas side by side and switch between them.
+
+It is built with Streamlit (UI), Groq-hosted LLaMA (the LLM), LangChain (a small
+tool-calling agent), and a local FAISS vector store (memory). All data lives on
+disk in plain JSON and text files — there is no database and no cloud storage.
 
 ---
 
 ## Features
 
-- **Multiple isolated personas.** Each persona lives in its own folder with its own
-  profile, system prompt, memory, ingested posts, style profile, and feedback. No
-  data leaks between personas. Switch, create, and delete from the sidebar.
-- **Structured twin profile.** Identity, work, personal, and context fields are
-  injected into the prompt and are also editable by the agent at runtime via tools.
-- **Long-term semantic memory.** Every chat turn is embedded and stored in a
-  per-persona FAISS index. Relevant past messages are retrieved and prepended to
-  each new question.
-- **Voice/style cloning.** Drop a Twitter archive, LinkedIn export, WhatsApp chat,
-  or plain text. The app extracts writing-style metrics and real example posts, then
-  injects them into the prompt so replies match your actual voice.
-- **Feedback loop.** Edit any reply in the UI; the correction is logged and the
-  preferred wording is fed back into memory.
-- **Resilient agent.** The ReAct loop is capped (max 3 iterations / 30s) and falls
-  back to a plain no-tool LLM answer on timeout, error, or malformed output, so the
-  user never sees raw tool JSON or a stack trace.
+1. **Chat as a specific person.** Replies are in first person and in character.
+2. **Profile import.** Upload a `profile.json` to fill identity, skills, projects,
+   and goals. Uploaded fields are merged into the active persona.
+3. **Voice cloning.** Upload a `.txt` of posts/notes. The app extracts writing-style
+   metrics and real example lines and injects them into the prompt so replies match
+   the voice.
+4. **Editable replies.** Edit any answer in the chat; the correction is saved as a
+   preference and steers future responses.
+5. **Multiple personas.** Create, switch, and delete personas from the sidebar. Each
+   persona is fully isolated in its own folder.
+6. **Memory controls.** Clear the current chat, or wipe the persona's long-term
+   vector memory.
+7. **Sidebar overview.** Shows the persona name, role, skills, current projects, and
+   how many posts have been analyzed for style.
 
 ---
 
 ## Requirements
 
-- Python 3.10+ (uses `list[str]` / `str | None` syntax)
-- A [Groq](https://console.groq.com/) API key (the LLM is `llama-3.3-70b-versatile`)
-- ~100 MB for the `all-MiniLM-L6-v2` sentence-transformer model (downloaded on first run)
+- Python 3.10 or newer (the code uses `list[str]` type syntax).
+- A Groq API key — free from https://console.groq.com/. The model used is
+  `llama-3.3-70b-versatile`.
+- About 100 MB of disk for the `all-MiniLM-L6-v2` sentence-transformer model, which
+  downloads automatically on first run.
 
 ---
 
 ## Setup
 
 ```bash
-# 1. clone, then create a virtual environment
+# 1. create and activate a virtual environment
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # macOS / Linux
@@ -53,7 +57,7 @@ pip install -r requirements.txt
 #    GROQ_API_KEY=your_key_here
 ```
 
-`.env` is git-ignored. It is loaded by `load_dotenv()` in `src/agent.py`.
+`.env` is git-ignored and is loaded by `load_dotenv()` at the top of `agent.py`.
 
 ---
 
@@ -63,126 +67,180 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Then open the URL Streamlit prints (default `http://localhost:8501`).
-
-A CLI mode is also available for quick testing without the UI:
-
-```bash
-python -m src.agent
-# type messages; "clear" wipes memory, "quit" exits
-```
+Open the URL Streamlit prints (default `http://localhost:8501`). `app.py` is the
+only file you run; everything else is imported by it.
 
 ---
 
 ## Using the app
 
-The sidebar is the control panel; the main panel is the chat.
+The left sidebar is the control panel; the main panel is the chat. Sidebar sections,
+top to bottom:
 
-- **Persona** — select the active persona from the dropdown, or expand
-  *+ New persona* to create one (name + optional prompt). Switching or creating a
-  persona clears the chat and reloads the agent automatically.
-- **Persona Prompt** — edit the system prompt (how this persona speaks/behaves) and
-  save. Takes effect on the next turn.
-- **Profile** — edit identity, work, personal, and context fields. Lists are
-  comma-separated; pets use `dog: Pixel, cat: Whiskers` form. Saved to the persona's
-  `profile.json`.
-- **Voice Data** — upload an export to build the style profile (see below). Shows a
-  per-source post count once data is ingested.
-- **Memory** — *Clear Chat* resets the current session, *Clear Memory* wipes the
-  FAISS vector store, and *Clear ALL data* (two-click confirm) wipes memory, posts,
-  and style for the persona while keeping its profile and prompt.
-- **Delete this persona** — permanently removes the persona and all its data;
-  blocked if it is the last remaining persona.
+- **Persona** — pick the active persona from the dropdown. Expand *+ New persona* to
+  create one (name plus an optional "how they speak" prompt). Expand *Delete this
+  persona* to remove the current one (blocked if it is the last remaining persona).
+  Switching, creating, or deleting clears the chat and resets the agent.
+- **Persona Prompt** — edit the system prompt that defines how this persona
+  speaks/behaves, then *Save Prompt*. Takes effect on the next message.
+- **Profile** — read-only display of name, role @ company, skills (as tags), and
+  current projects for the active persona.
+- **Import Profile JSON** — upload a `profile.json` to merge into the active persona
+  (see the format below). Lists are unioned; non-empty scalar fields overwrite.
+- **Voice Data (.txt)** — choose a `.txt` file, then click *Process file*. The file
+  is split into posts, deduplicated against what is already stored, saved, and the
+  style profile is recomputed. Processing only happens on the button click.
+- **Style** — one-line summary, e.g. "5 posts analyzed".
+- **Memory** — *Clear Chat* resets the current session; *Clear Memory* deletes the
+  persona's FAISS index and stored texts.
 
-In the chat, every assistant reply has an **✏ edit** button. Editing and saving logs
-the correction and teaches the preferred answer to long-term memory.
-
-### Supported voice-data formats
-
-| Input | Detected by | Parser |
-|-------|-------------|--------|
-| Twitter archive (`.zip`) | contains `tweets` | `parse_twitter_archive` |
-| Twitter `tweets.js`/`.json` | `.js` / `.json` | `parse_twitter_json` |
-| LinkedIn export (`.zip`) | contains `shares`/`posts` | `parse_linkedin_export` |
-| LinkedIn `.csv` | `.csv` | `parse_linkedin_csv` |
-| WhatsApp chat (`.txt`) | first line starts `d/m/y` | `parse_whatsapp_export` |
-| Plain notes (`.txt`) | any other `.txt` | `parse_text_file` |
-
-Ingestion deduplicates by post text, so re-uploading the same export adds nothing new.
+In the chat, every assistant reply has an **edit** button. Editing and saving records
+the correction to the persona's `preferences.json`; the most recent corrections are
+injected into the prompt so the persona answers more like your edits over time.
 
 ---
 
 ## How it works
 
-A chat turn (`src/agent.py → chat()`) does the following:
+A single chat turn (`agent.py → chat()`) runs as follows:
 
-1. Short greetings short-circuit to a canned reply (avoids burning an LLM call).
-2. The twin profile (`twin_as_text()`) and style block (`build_style_block()`) are
-   built and injected into the prompt.
-3. The top-3 semantically relevant past messages are retrieved from FAISS and
-   prepended to the user's input.
-4. The ReAct `AgentExecutor` runs with five tools (current time, read/update/dump
-   twin profile, search memory). It is capped at 3 iterations / 30 s.
-5. If the loop errors, times out, or returns empty/JSON/sentinel output, a no-tool
-   fallback answers directly from the persona + profile.
-6. The turn is appended to in-session history and embedded into FAISS for recall.
+1. **Build the system prompt** (`_build_system`). All context that can be known ahead
+   of time is assembled into one prompt: the persona prompt, the structured profile,
+   the writing-style block plus real example posts, the last three preference
+   corrections, and the top-3 semantically relevant memories retrieved from FAISS.
+2. **Run the agent.** A LangChain `AgentExecutor` (tool-calling agent) is invoked with
+   that system prompt, the recent chat history, and the user message. The executor is
+   capped at 3 iterations and 25 seconds.
+3. **Tools (exactly two).** The agent only calls a tool when the user explicitly asks
+   for something that needs a runtime lookup:
+   - `get_project_links(project_name)` — returns the GitHub and LinkedIn URLs for a
+     project, read from the persona's `links.json`.
+   - `get_current_time()` — returns the current date and time.
+   Everything else (questions about projects, skills, background, follow-ups) is
+   answered directly from the injected prompt, with no tool call. This is enforced by
+   tight tool docstrings and an explicit "do not call tools for…" section in the
+   prompt — that is what prevents the agent from looping on simple questions.
+4. **Fallback.** If the agent errors, times out, or returns empty/garbled output, the
+   turn falls back to a plain single LLM call with no tools, so the user never sees a
+   stack trace or raw tool JSON.
+5. **Persist.** The turn is appended to in-session history (capped at 8 messages) and
+   embedded into the persona's FAISS index for future recall.
 
-Persona switching does **not** rebuild the agent. The `persona` string is passed at
-invoke time, so `reload_agent()` just re-reads the active prompt and clears
-in-session history — cheap and instant.
+The active persona is read fresh on every turn, so switching personas takes effect
+immediately. `reload()` clears the in-session history and the links cache.
 
 ### Memory model
 
-- Embeddings: `all-MiniLM-L6-v2`, 384-dim, L2-normalized.
-- Index: `faiss.IndexFlatIP` (inner product on normalized vectors = cosine similarity).
-- Legacy L2 indexes are auto-migrated to IP on load.
-- Each persona stores `vector_memory.index` (FAISS) + `vector_texts.json` (the paired
-  raw texts, since FAISS stores vectors only).
+- Embeddings: `all-MiniLM-L6-v2`, 384 dimensions.
+- Index: `faiss.IndexFlatL2` (L2 distance). A retrieved memory is kept only if its
+  distance to the query is below 1.5, so unrelated text is filtered out.
+- FAISS stores vectors only, so each persona also keeps `memory_texts.json` — the raw
+  texts paired with the vectors by position. Both files are created on the first chat
+  message and deleted together by *Clear Memory*.
+
+---
+
+## Data files and formats
+
+Everything for one persona lives in `personas/<Name>/`. Files are created as needed;
+you can also edit them by hand.
+
+**`profile.json`** — structured identity. This is also the shape expected by the
+*Import Profile JSON* uploader:
+
+```json
+{
+  "identity": { "name": "Momin", "age": "20", "location": "LHR-PAK" },
+  "work":     { "role": "SWE L2", "company": "Google",
+                "skills": ["Computer Vision", "Python"], "stack": [] },
+  "personal": { "interests": ["Gym"], "goals": [] },
+  "context":  { "current_projects": ["BPO QA Agent"], "notes": "" }
+}
+```
+
+**`prompt.txt`** — free-text system prompt describing who the persona is and how they
+speak. Editable from the sidebar.
+
+**Voice data (`.txt` upload)** — plain text split on blank lines; each paragraph of at
+least three words becomes one post. Posts are deduplicated by exact text and stored in
+`posts.json`. Re-uploading the same file adds nothing new.
+
+**`style.json`** — auto-generated from `posts.json`: average message length, emoji and
+lowercase ratios, top words, informal markers, and human-readable descriptors. Used to
+build the style block in the prompt.
+
+**`links.json`** — optional; powers the `get_project_links` tool. If absent, the tool
+politely reports that no links are configured.
+
+```json
+{
+  "projects": {
+    "ppe": {
+      "name": "PPE Detector (YOLOv8)",
+      "github": "https://github.com/your-handle/ppe-detector",
+      "linkedin_post": "https://www.linkedin.com/posts/your-handle/ppe-detector"
+    }
+  }
+}
+```
+
+The tool fuzzy-matches the project name the user typed against the keys
+(`"ppe"`, etc.), so "show me the PPE repo" finds the `ppe` entry.
+
+**`preferences.json`** — a list of `{question, original, preferred, saved_at}` records
+written when you edit a reply. The most recent three are injected into the prompt.
+
+**`personas/.active`** — a one-line file holding the name of the active persona.
 
 ---
 
 ## Project layout
 
 ```
-app.py                 Streamlit UI (sidebar controls + chat panel)
-twin.py                Structured profile load/save + dotted-key get/set + prompt text
-persona_manager.py     Per-persona folders, active-persona tracking, create/delete/clear
-src/agent.py           LLM, ReAct agent, tools, chat() entry point, fallbacks
-utils/
-  vector_memory.py     FAISS embed / add / retrieve / clear (per persona)
-  preferences.py       Feedback store + feeds corrections back into memory
-ingestion/
-  pipeline.py          File-type detection + dispatch, save/load/stats
-  twitter.py linkedin.py text.py models.py   Per-source parsers
-style/
-  extractor.py         Writing-style metrics from ingested posts
-  prompt_builder.py    Builds the style block injected into the prompt
-personas/<Name>/       profile.json, personainfo.txt, ingested_posts.json,
-                       style_profile.json, preferences.json, vector_memory.index,
-                       vector_texts.json
-personas/active.txt    Name of the currently active persona
-tests/                 test_ingestion.py, test_style.py
+app.py                Streamlit UI — the only file you run
+agent.py              LLM, the 2 tools, AgentExecutor, chat() entry point, fallback
+persona_manager.py    create / switch / delete personas; resolves all file paths
+memory.py             FAISS add / search / clear / exists, per persona
+ingestion.py          parse a .txt into deduplicated posts
+style.py              extract style metrics and build the prompt block
+requirements.txt      pinned dependencies
+.env                  GROQ_API_KEY (git-ignored)
+.streamlit/config.toml  Streamlit server config
+personas/
+  .active             name of the active persona
+  <Name>/
+    profile.json      identity, work, personal, context
+    prompt.txt        how this persona speaks
+    posts.json        ingested text posts
+    style.json        extracted style metrics
+    links.json        optional project links for the get_project_links tool
+    preferences.json  saved reply edits
+    memory.index      FAISS index        (created on first chat)
+    memory_texts.json paired raw texts   (created on first chat)
 ```
-
-On first run, any pre-persona data under `memories/` and `history/` is migrated once
-into `personas/Momin/` (see `migrate_legacy_data`). Originals are left untouched.
 
 ---
 
-## Tests
+## Configuration
 
-```bash
-pytest tests/
-```
-
-Covers the ingestion parsers and the style extractor.
+- **Model / temperature** — set at the top of `agent.py` (`ChatGroq(...)`).
+- **Agent limits** — `max_iterations` and `max_execution_time` on the `AgentExecutor`
+  in `agent.py`.
+- **Memory cutoff** — the `dist < 1.5` threshold and `k` in `memory.py`.
+- **Streamlit server** — `.streamlit/config.toml`.
 
 ---
 
-## Notes
+## Troubleshooting
 
-- Data files (`*.json`, `*.index`) and `.env` are git-ignored; personas live locally
-  and are not committed.
-- The LLM model and the agent's iteration/time caps are set in `src/agent.py`.
-- The ingestion/style modules are optional — if their import fails, the app still runs
-  and the Voice Data section shows "Ingestion module not available".
+- **"GROQ_API_KEY" / auth errors** — make sure `.env` exists in the project root and
+  contains a valid key. It is loaded when `agent.py` is imported.
+- **First run is slow** — the sentence-transformer model is downloading (~100 MB).
+  This only happens once.
+- **"No new posts found" on upload** — those exact paragraphs are already in
+  `posts.json`; ingestion deduplicates by exact text.
+- **A persona reply ignores recent profile/style edits** — edits apply on the next
+  message; send another turn. *Save Prompt* / *Save Profile* take effect immediately
+  on the following turn.
+- **Data is git-ignored** — `*.json`, `*.index`, and `.env` are excluded by
+  `.gitignore`, so personas live locally and are not committed.
